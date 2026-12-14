@@ -1,13 +1,13 @@
 %global cache_mode postinstall
 Name: racket9
-Version: 9.3.34
+Version: 9.3.35
 %global package_system el9
-%global package_release 2
+%global package_release 1
 Release: %{package_release}.1.postinstall.%{package_system}
 Summary: Racket programming language
 License: MIT OR Apache-2.0
 URL: https://racket-lang.org/
-Source0: https://github.com/CutieDeng/racket/releases/download/release-9.3.34/racket-minimal-9.3.34-src.tgz
+Source0: https://github.com/CutieDeng/racket/releases/download/release-9.3.35/racket-minimal-9.3.35-src.tgz
 BuildRequires: gcc
 BuildRequires: libffi-devel
 BuildRequires: make
@@ -40,7 +40,7 @@ Obsoletes: racket9-cached < %{version}-%{package_release}
 %global package_prefix /usr
 %global immutable_cache_root %{package_prefix}/lib/racket/%{version}/compiled-cache
 %global dynamic_cache_root /var/cache/racket/%{version}/compiled
-%global source_sha256 bf86b336183887d1f8c39417c1d92087aa80d83bf17bb950035c3565de26a688
+%global source_sha256 ac4fca8a833389e90ae91c50f9c93769159038b102fe615ddf634fb778f2e173
 
 %description
 Racket packaged from a stable source release archive.
@@ -60,10 +60,12 @@ if [ -n "%{source_sha256}" ]; then
     exit 1
   fi
 fi
-%setup -q -n racket-9.3.34
+%setup -q -n racket-9.3.35
 
 %build
-sed -i 's|))$|) (default-scope . "installation") (compiled-file-cache-roots . (user system "%{immutable_cache_root}")) (compiled-file-system-cache-root . "%{dynamic_cache_root}"))|' etc/config.rktd
+# a second %build on the same tree (build-rpm.sh --reuse-build) must not
+# append the keys again
+grep -q compiled-file-system-cache-root etc/config.rktd || sed -i 's|))$|) (default-scope . "installation") (compiled-file-cache-roots . (user system "%{immutable_cache_root}")) (compiled-file-system-cache-root . "%{dynamic_cache_root}"))|' etc/config.rktd
 sed -i 's|"../../share/racket/self-catalog"|"%{package_prefix}/share/racket/self-catalog"|' etc/config.rktd
 grep -F '%{package_prefix}/share/racket/self-catalog' etc/config.rktd >/dev/null
 cd src

@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - main
+      - rc
   workflow_dispatch:
 
 permissions:
@@ -21,209 +22,124 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-rpm:
-    name: build ${{ matrix.rpm_system }} ${{ matrix.rpm_arch }} ${{ matrix.cache_mode }}
+  dependency-images:
+    name: image ${{ matrix.base }} ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - id: 'el9-x86_64-cached'
+          - image: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2203-aarch64-433250d3b3ddb321'
+            base: 'openeuler/openeuler:22.03-lts'
+            runner: 'ubuntu-24.04-arm'
+            packages: 'bash coreutils createrepo_c curl diffutils file findutils gcc grep gzip libedit libffi-devel make ncurses-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
+          - image: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2203-x86_64-d32d9194c8130a1b'
+            base: 'openeuler/openeuler:22.03-lts'
+            runner: 'ubuntu-24.04'
+            packages: 'bash coreutils createrepo_c curl diffutils file findutils gcc grep gzip libedit libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
+          - image: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2403-aarch64-16678ce601a11753'
+            base: 'openeuler/openeuler:24.03-lts'
+            runner: 'ubuntu-24.04-arm'
+            packages: 'bash coreutils createrepo_c curl diffutils file findutils gcc grep gzip libedit libffi-devel make ncurses-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
+          - image: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2403-x86_64-3a9d10c248fd698c'
+            base: 'openeuler/openeuler:24.03-lts'
+            runner: 'ubuntu-24.04'
+            packages: 'bash coreutils createrepo_c curl diffutils file findutils gcc grep gzip libedit libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Build and push the dependency image unless it exists
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          BASE: ${{ matrix.base }}
+          PACKAGES: ${{ matrix.packages }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          registry="${IMAGE%%/*}"
+          printf '%s' "$REGISTRY_TOKEN" | docker login "$registry" -u "$REGISTRY_USER" --password-stdin
+          # build only when the registry says the tag does not exist; any
+          # other error (auth, rate limit, 5xx) must not overwrite a tag
+          # other jobs may already be pulling
+          if inspect=$(docker manifest inspect "$IMAGE" 2>&1); then
+            echo "$IMAGE already exists"
+            exit 0
+          fi
+          if ! printf '%s\n' "$inspect" | grep -qiE 'no such manifest|manifest unknown'; then
+            printf 'cannot tell whether %s exists:\n%s\n' "$IMAGE" "$inspect"
+            exit 1
+          fi
+          printf '%s\n' \
+            "FROM $BASE" \
+            'ARG PACKAGES' \
+            'RUN set -eu; if command -v dnf >/dev/null 2>&1; then pm=dnf; else pm=yum; fi; for attempt in 1 2 3; do if $pm -y install $PACKAGES; then break; fi; if [ "$attempt" = 3 ]; then exit 1; fi; $pm clean all; sleep $((attempt * 15)); done; $pm clean all; echo $PACKAGES > /etc/rpm-racket-deps-image' \
+            > Dockerfile
+          docker build --build-arg PACKAGES="$PACKAGES" -t "$IMAGE" - < Dockerfile
+          docker push "$IMAGE"
+
+  build-rpm:
+    name: build ${{ matrix.rpm_system }} ${{ matrix.rpm_arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: 'el9-x86_64'
             rpm_system: 'el9'
-            rpm_release: '2'
+            rpm_release: '1'
             rpm_arch: 'x86_64'
-            cache_mode: 'cached'
             package_name: 'racket9'
             runner: 'ubuntu-24.04'
             container: 'quay.io/centos/centos:stream9'
             jobs: 2
-            artifact_name: 'rpm-el9-x86_64-cached'
+            artifact_cached: 'rpm-el9-x86_64-cached'
+            artifact_postinstall: 'rpm-el9-x86_64-postinstall'
             setup_packages: 'bash diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'el9-x86_64-postinstall'
-            rpm_system: 'el9'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            cache_mode: 'postinstall'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04'
-            container: 'quay.io/centos/centos:stream9'
-            jobs: 2
-            artifact_name: 'rpm-el9-x86_64-postinstall'
-            setup_packages: 'bash diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'fc40-x86_64-cached'
+          - id: 'fc40-x86_64'
             rpm_system: 'fc40'
-            rpm_release: '2'
+            rpm_release: '1'
             rpm_arch: 'x86_64'
-            cache_mode: 'cached'
             package_name: 'racket9'
             runner: 'ubuntu-24.04'
             container: 'fedora:40'
             jobs: 2
-            artifact_name: 'rpm-fc40-x86_64-cached'
+            artifact_cached: 'rpm-fc40-x86_64-cached'
+            artifact_postinstall: 'rpm-fc40-x86_64-postinstall'
             setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'fc40-x86_64-postinstall'
-            rpm_system: 'fc40'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            cache_mode: 'postinstall'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04'
-            container: 'fedora:40'
-            jobs: 2
-            artifact_name: 'rpm-fc40-x86_64-postinstall'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'fc41-x86_64-cached'
+          - id: 'fc41-x86_64'
             rpm_system: 'fc41'
-            rpm_release: '2'
+            rpm_release: '1'
             rpm_arch: 'x86_64'
-            cache_mode: 'cached'
             package_name: 'racket9'
             runner: 'ubuntu-24.04'
             container: 'fedora:41'
             jobs: 2
-            artifact_name: 'rpm-fc41-x86_64-cached'
+            artifact_cached: 'rpm-fc41-x86_64-cached'
+            artifact_postinstall: 'rpm-fc41-x86_64-postinstall'
             setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'fc41-x86_64-postinstall'
-            rpm_system: 'fc41'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            cache_mode: 'postinstall'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04'
-            container: 'fedora:41'
-            jobs: 2
-            artifact_name: 'rpm-fc41-x86_64-postinstall'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'fc43-x86_64-cached'
+          - id: 'fc43-x86_64'
             rpm_system: 'fc43'
-            rpm_release: '2'
+            rpm_release: '1'
             rpm_arch: 'x86_64'
-            cache_mode: 'cached'
             package_name: 'racket9'
             runner: 'ubuntu-24.04'
             container: 'fedora:43'
             jobs: 2
-            artifact_name: 'rpm-fc43-x86_64-cached'
+            artifact_cached: 'rpm-fc43-x86_64-cached'
+            artifact_postinstall: 'rpm-fc43-x86_64-postinstall'
             setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'fc43-x86_64-postinstall'
-            rpm_system: 'fc43'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            cache_mode: 'postinstall'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04'
-            container: 'fedora:43'
-            jobs: 2
-            artifact_name: 'rpm-fc43-x86_64-postinstall'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'fc44-x86_64-cached'
+          - id: 'fc44-x86_64'
             rpm_system: 'fc44'
-            rpm_release: '2'
+            rpm_release: '1'
             rpm_arch: 'x86_64'
-            cache_mode: 'cached'
             package_name: 'racket9'
             runner: 'ubuntu-24.04'
             container: 'fedora:44'
             jobs: 2
-            artifact_name: 'rpm-fc44-x86_64-cached'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'fc44-x86_64-postinstall'
-            rpm_system: 'fc44'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            cache_mode: 'postinstall'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04'
-            container: 'fedora:44'
-            jobs: 2
-            artifact_name: 'rpm-fc44-x86_64-postinstall'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'openeuler2203-aarch64-cached'
-            rpm_system: 'openeuler2203'
-            rpm_release: '2'
-            rpm_arch: 'aarch64'
-            cache_mode: 'cached'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04-arm'
-            container: 'openeuler/openeuler:22.03-lts'
-            jobs: 2
-            artifact_name: 'rpm-openeuler2203-aarch64-cached'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'openeuler2203-aarch64-postinstall'
-            rpm_system: 'openeuler2203'
-            rpm_release: '2'
-            rpm_arch: 'aarch64'
-            cache_mode: 'postinstall'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04-arm'
-            container: 'openeuler/openeuler:22.03-lts'
-            jobs: 2
-            artifact_name: 'rpm-openeuler2203-aarch64-postinstall'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'openeuler2203-x86_64-cached'
-            rpm_system: 'openeuler2203'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            cache_mode: 'cached'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04'
-            container: 'openeuler/openeuler:22.03-lts'
-            jobs: 2
-            artifact_name: 'rpm-openeuler2203-x86_64-cached'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'openeuler2203-x86_64-postinstall'
-            rpm_system: 'openeuler2203'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            cache_mode: 'postinstall'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04'
-            container: 'openeuler/openeuler:22.03-lts'
-            jobs: 2
-            artifact_name: 'rpm-openeuler2203-x86_64-postinstall'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'openeuler2403-aarch64-cached'
-            rpm_system: 'openeuler2403'
-            rpm_release: '2'
-            rpm_arch: 'aarch64'
-            cache_mode: 'cached'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04-arm'
-            container: 'openeuler/openeuler:24.03-lts'
-            jobs: 2
-            artifact_name: 'rpm-openeuler2403-aarch64-cached'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'openeuler2403-aarch64-postinstall'
-            rpm_system: 'openeuler2403'
-            rpm_release: '2'
-            rpm_arch: 'aarch64'
-            cache_mode: 'postinstall'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04-arm'
-            container: 'openeuler/openeuler:24.03-lts'
-            jobs: 2
-            artifact_name: 'rpm-openeuler2403-aarch64-postinstall'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'openeuler2403-x86_64-cached'
-            rpm_system: 'openeuler2403'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            cache_mode: 'cached'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04'
-            container: 'openeuler/openeuler:24.03-lts'
-            jobs: 2
-            artifact_name: 'rpm-openeuler2403-x86_64-cached'
-            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
-          - id: 'openeuler2403-x86_64-postinstall'
-            rpm_system: 'openeuler2403'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            cache_mode: 'postinstall'
-            package_name: 'racket9'
-            runner: 'ubuntu-24.04'
-            container: 'openeuler/openeuler:24.03-lts'
-            jobs: 2
-            artifact_name: 'rpm-openeuler2403-x86_64-postinstall'
+            artifact_cached: 'rpm-fc44-x86_64-cached'
+            artifact_postinstall: 'rpm-fc44-x86_64-postinstall'
             setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
     runs-on: ${{ matrix.runner }}
     container:
@@ -290,6 +206,10 @@ jobs:
           set -euo pipefail
           packages="${{ matrix.setup_packages }}"
           [ -n "$packages" ] || { echo 'matrix setup_packages is empty'; exit 1; }
+          if rpm -q --whatprovides $packages >/dev/null 2>&1; then
+            echo 'build dependencies are preinstalled in the container image'
+            exit 0
+          fi
           if command -v dnf >/dev/null 2>&1; then
             pm=dnf
           elif command -v yum >/dev/null 2>&1; then
@@ -319,28 +239,44 @@ jobs:
           }
           install_with_retry $packages
 
-      - name: Build RPM
+      - name: Build RPM (cached)
         shell: bash
         run: |
           set -euo pipefail
           rm -rf "$GITHUB_WORKSPACE/artifacts" "$GITHUB_WORKSPACE/.build/${{ matrix.id }}"
           mkdir -p "$GITHUB_WORKSPACE/artifacts" "$GITHUB_WORKSPACE/.build"
           scripts/build-rpm.sh \
-            --artifact-dir "$GITHUB_WORKSPACE/artifacts" \
+            --artifact-dir "$GITHUB_WORKSPACE/artifacts/cached" \
             --work-dir "$GITHUB_WORKSPACE/.build/${{ matrix.id }}" \
             --rpm-system "${{ matrix.rpm_system }}" \
             --rpm-release "${{ matrix.rpm_release }}" \
             --rpm-arch "${{ matrix.rpm_arch }}" \
-            --cache-mode "${{ matrix.cache_mode }}" \
             --prefix '/usr' \
-            --jobs "${{ matrix.jobs }}"
+            --jobs "${{ matrix.jobs }}" \
+            --cache-mode cached \
+            --rpmbuild-arg --noclean
 
-      - name: Rebuild concrete SRPM
-        if: ${{ matrix.id == 'el9-x86_64-cached' || matrix.id == 'el9-x86_64-postinstall' }}
+      - name: Build RPM (postinstall, on the cached build tree)
         shell: bash
         run: |
           set -euo pipefail
-          srpm=$(find "$GITHUB_WORKSPACE/.build/${{ matrix.id }}/rpmbuild/SRPMS" -maxdepth 1 -name '*.src.rpm' -type f -print -quit)
+          scripts/build-rpm.sh \
+            --artifact-dir "$GITHUB_WORKSPACE/artifacts/postinstall" \
+            --work-dir "$GITHUB_WORKSPACE/.build/${{ matrix.id }}" \
+            --rpm-system "${{ matrix.rpm_system }}" \
+            --rpm-release "${{ matrix.rpm_release }}" \
+            --rpm-arch "${{ matrix.rpm_arch }}" \
+            --prefix '/usr' \
+            --jobs "${{ matrix.jobs }}" \
+            --cache-mode postinstall \
+            --reuse-build
+
+      - name: Rebuild concrete SRPM (cached)
+        if: ${{ matrix.id == 'el9-x86_64' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          srpm=$(find "$GITHUB_WORKSPACE/.build/${{ matrix.id }}/rpmbuild/SRPMS" -maxdepth 1 -name '*.cached.*.src.rpm' -type f -print -quit)
           [ -n "$srpm" ] || { echo 'matching SRPM was not produced by rpmbuild -ba'; exit 1; }
           rebuild_root="$GITHUB_WORKSPACE/.build/${{ matrix.id }}/srpm-rebuild"
           mkdir -p "$rebuild_root/BUILD" "$rebuild_root/BUILDROOT" "$rebuild_root/RPMS" "$rebuild_root/SOURCES" "$rebuild_root/SPECS" "$rebuild_root/SRPMS"
@@ -357,17 +293,42 @@ jobs:
             --rpm-system "${{ matrix.rpm_system }}" \
             --rpm-release "${{ matrix.rpm_release }}" \
             --rpm-arch "${{ matrix.rpm_arch }}" \
-            --cache-mode "${{ matrix.cache_mode }}"
+            --cache-mode cached
 
-      - name: Install and uninstall smoke test
+      # only the cached SRPM is rebuilt (6-10 min); the postinstall SRPM
+      # must carry the same source and a spec that differs only in the
+      # cache-mode lines
+      - name: Compare the postinstall SRPM with the cached one
+        shell: bash
+        run: |
+          set -euo pipefail
+          srpms="$GITHUB_WORKSPACE/.build/${{ matrix.id }}/rpmbuild/SRPMS"
+          check_root="$GITHUB_WORKSPACE/.build/${{ matrix.id }}/srpm-compare"
+          for mode in cached postinstall; do
+            srpm=$(find "$srpms" -maxdepth 1 -name "*.$mode.*.src.rpm" -type f -print -quit)
+            [ -n "$srpm" ] || { echo "no $mode SRPM in $srpms"; exit 1; }
+            mkdir -p "$check_root/$mode"
+            rpm -i --define "_topdir $check_root/$mode" "$srpm"
+          done
+          diff -r "$check_root/cached/SOURCES" "$check_root/postinstall/SOURCES"
+          changed=$(diff "$check_root/cached/SPECS/"*.spec "$check_root/postinstall/SPECS/"*.spec | grep -E '^[<>]' || true)
+          [ -n "$changed" ] || { echo 'cached and postinstall SRPM specs are identical'; exit 1; }
+          unexpected=$(printf '%s\n' "$changed" | grep -vE '^[<>] (%global cache_mode |Release: |Provides: [^ ]+\(cache-mode-)' || true)
+          if [ -n "$unexpected" ]; then
+            printf 'postinstall SRPM spec differs beyond the cache-mode lines:\n%s\n' "$unexpected"
+            exit 1
+          fi
+          printf '%s\n' "$changed"
+
+      - name: Install and uninstall smoke test (cached)
         shell: bash
         env:
           PACKAGE_NAME: ${{ matrix.package_name }}
-          PACKAGE_VERSION: '9.3.34'
-          CACHE_MODE: ${{ matrix.cache_mode }}
+          PACKAGE_VERSION: '9.3.35'
+          CACHE_MODE: cached
         run: |
           set -euo pipefail
-          mapfile -t rpm_files < <(find "$GITHUB_WORKSPACE/artifacts" -maxdepth 1 -name '*.rpm' ! -name '*.src.rpm' -type f | sort)
+          mapfile -t rpm_files < <(find "$GITHUB_WORKSPACE/artifacts/cached" -maxdepth 1 -name '*.rpm' ! -name '*.src.rpm' -type f | sort)
           if [ "${#rpm_files[@]}" -ne 1 ]; then
             printf 'Expected exactly one RPM, got %s\n' "${#rpm_files[@]}"
             printf '  %s\n' "${rpm_files[@]}"
@@ -381,7 +342,25 @@ jobs:
             echo 'dnf or yum is required for RPM install smoke test'
             exit 1
           fi
-          $pm -y install "${rpm_files[0]}"
+          install_local_rpms() {
+            local before
+            # shellcheck disable=SC2046
+            if [ -e /etc/rpm-racket-deps-image ] && rpm -q --whatprovides $(cat /etc/rpm-racket-deps-image) >/dev/null; then
+              before=$(rpm -qa | sort)
+              if $pm -y --disablerepo='*' install "$@"; then
+                return 0
+              fi
+              if [ "$(rpm -qa | sort)" != "$before" ]; then
+                echo "offline install of $* failed after changing the installed packages"
+                return 1
+              fi
+              echo "::warning::offline install of $* failed in the dependency image; retrying with the distribution repositories"
+            elif [ -e /etc/rpm-racket-deps-image ]; then
+              echo "::warning::the dependency image lacks packages it lists in /etc/rpm-racket-deps-image; installing from the distribution repositories"
+            fi
+            $pm -y install "$@"
+          }
+          install_local_rpms "${rpm_files[0]}"
           rpm -qa | grep -Ei '^(libedit|libedit-devel|editline)' || true
           immutable_cache_root="/usr/lib/racket/$PACKAGE_VERSION/compiled-cache"
           dynamic_cache_root="/var/cache/racket/$PACKAGE_VERSION/compiled"
@@ -422,11 +401,99 @@ jobs:
           [ ! -d "$dynamic_cache_root" ] || { echo 'dynamic compiled cache remains after RPM erase'; exit 1; }
           [ ! -d "$immutable_cache_root" ] || { echo 'immutable compiled cache remains after RPM erase'; exit 1; }
 
-      - name: Upload RPM artifact
+      - name: Upload RPM artifact (cached)
         uses: actions/upload-artifact@v6
         with:
-          name: ${{ matrix.artifact_name }}
-          path: artifacts/*.rpm
+          name: ${{ matrix.artifact_cached }}
+          path: artifacts/cached/*.rpm
+          if-no-files-found: error
+
+      - name: Install and uninstall smoke test (postinstall)
+        shell: bash
+        env:
+          PACKAGE_NAME: ${{ matrix.package_name }}
+          PACKAGE_VERSION: '9.3.35'
+          CACHE_MODE: postinstall
+        run: |
+          set -euo pipefail
+          mapfile -t rpm_files < <(find "$GITHUB_WORKSPACE/artifacts/postinstall" -maxdepth 1 -name '*.rpm' ! -name '*.src.rpm' -type f | sort)
+          if [ "${#rpm_files[@]}" -ne 1 ]; then
+            printf 'Expected exactly one RPM, got %s\n' "${#rpm_files[@]}"
+            printf '  %s\n' "${rpm_files[@]}"
+            exit 1
+          fi
+          if command -v dnf >/dev/null 2>&1; then
+            pm=dnf
+          elif command -v yum >/dev/null 2>&1; then
+            pm=yum
+          else
+            echo 'dnf or yum is required for RPM install smoke test'
+            exit 1
+          fi
+          install_local_rpms() {
+            local before
+            # shellcheck disable=SC2046
+            if [ -e /etc/rpm-racket-deps-image ] && rpm -q --whatprovides $(cat /etc/rpm-racket-deps-image) >/dev/null; then
+              before=$(rpm -qa | sort)
+              if $pm -y --disablerepo='*' install "$@"; then
+                return 0
+              fi
+              if [ "$(rpm -qa | sort)" != "$before" ]; then
+                echo "offline install of $* failed after changing the installed packages"
+                return 1
+              fi
+              echo "::warning::offline install of $* failed in the dependency image; retrying with the distribution repositories"
+            elif [ -e /etc/rpm-racket-deps-image ]; then
+              echo "::warning::the dependency image lacks packages it lists in /etc/rpm-racket-deps-image; installing from the distribution repositories"
+            fi
+            $pm -y install "$@"
+          }
+          install_local_rpms "${rpm_files[0]}"
+          rpm -qa | grep -Ei '^(libedit|libedit-devel|editline)' || true
+          immutable_cache_root="/usr/lib/racket/$PACKAGE_VERSION/compiled-cache"
+          dynamic_cache_root="/var/cache/racket/$PACKAGE_VERSION/compiled"
+          if [ "$CACHE_MODE" = cached ]; then
+            cache_root="$immutable_cache_root"
+            [ ! -e "$dynamic_cache_root" ] || { echo "cached install left a stale dynamic cache: $dynamic_cache_root"; exit 1; }
+          else
+            cache_root="$dynamic_cache_root"
+            if find "$immutable_cache_root" -path '*/compiled/*.zo' -type f -print -quit 2>/dev/null | grep -q .; then
+              echo "postinstall payload unexpectedly contains immutable cache files: $immutable_cache_root"
+              exit 1
+            fi
+          fi
+          cache_count=$(find "$cache_root" -path '*/compiled/*.zo' 2>/dev/null | wc -l)
+          [ "$cache_count" -gt 0 ] || { echo "selected compiled cache is empty after RPM install: $cache_root"; exit 1; }
+          runtime_collects_cache="$cache_root/usr/share/racket/collects"
+          runtime_pkgs_cache="$cache_root/usr/share/racket/pkgs"
+          find "$runtime_collects_cache" -path '*/compiled/*.zo' -type f -print -quit | grep -q . \
+            || { echo "runtime-keyed collects cache is empty after RPM install: $runtime_collects_cache"; exit 1; }
+          find "$runtime_pkgs_cache" -path '*/compiled/*.zo' -type f -print -quit | grep -q . \
+            || { echo "runtime-keyed package cache is empty after RPM install: $runtime_pkgs_cache"; exit 1; }
+          racket -e '(displayln (version))' | grep -F "$PACKAGE_VERSION"
+          racket -e '(displayln f"rpm-ci-ok")' | grep -F 'rpm-ci-ok'
+          racket -e '(require readline/readline) (displayln f"rpm-readline-ok")' | grep -F 'rpm-readline-ok'
+          racket -e '(require openssl) (unless ssl-available? (error "openssl collection reports ssl unavailable")) (void (ssl-make-client-context)) (displayln "rpm-ssl-ok")' | grep -F 'rpm-ssl-ok'
+          racket -e '(require openssl/libcrypto openssl/libssl) (when (or libcrypto libssl) (error "crypto must run on the in-tree rktcrypto engine, not on a loaded OpenSSL")) (displayln "rpm-rktcrypto-backend-ok")' | grep -F 'rpm-rktcrypto-backend-ok'
+          racket -e '(require db/private/pre) (unless (sqlite3-available?) (error "core sqlite3 support is unavailable: libsqlite3 did not load")) (displayln "rpm-sqlite-ok")' | grep -F 'rpm-sqlite-ok'
+          empty_home=$(mktemp -d)
+          HOME="$empty_home" racket -e '(require racket/list racket/match racket/file) (displayln f"rpm-empty-home-ok")' | grep -F 'rpm-empty-home-ok'
+          rm -rf "$empty_home"
+          raco pkg show --all >/tmp/raco-pkgs.txt
+          rpm -V "$PACKAGE_NAME"
+          rpm -e "$PACKAGE_NAME"
+          if rpm -q "$PACKAGE_NAME" >/dev/null 2>&1; then
+            echo "Package still installed after rpm -e: $PACKAGE_NAME"
+            exit 1
+          fi
+          [ ! -d "$dynamic_cache_root" ] || { echo 'dynamic compiled cache remains after RPM erase'; exit 1; }
+          [ ! -d "$immutable_cache_root" ] || { echo 'immutable compiled cache remains after RPM erase'; exit 1; }
+
+      - name: Upload RPM artifact (postinstall)
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact_postinstall }}
+          path: artifacts/postinstall/*.rpm
           if-no-files-found: error
 
   test-rpm-transactions:
@@ -438,58 +505,34 @@ jobs:
         include:
           - id: 'el9-x86_64'
             rpm_system: 'el9'
-            rpm_release: '2'
+            rpm_release: '1'
             rpm_arch: 'x86_64'
             runner: 'ubuntu-24.04'
             container: 'quay.io/centos/centos:stream9'
           - id: 'fc40-x86_64'
             rpm_system: 'fc40'
-            rpm_release: '2'
+            rpm_release: '1'
             rpm_arch: 'x86_64'
             runner: 'ubuntu-24.04'
             container: 'fedora:40'
           - id: 'fc41-x86_64'
             rpm_system: 'fc41'
-            rpm_release: '2'
+            rpm_release: '1'
             rpm_arch: 'x86_64'
             runner: 'ubuntu-24.04'
             container: 'fedora:41'
           - id: 'fc43-x86_64'
             rpm_system: 'fc43'
-            rpm_release: '2'
+            rpm_release: '1'
             rpm_arch: 'x86_64'
             runner: 'ubuntu-24.04'
             container: 'fedora:43'
           - id: 'fc44-x86_64'
             rpm_system: 'fc44'
-            rpm_release: '2'
+            rpm_release: '1'
             rpm_arch: 'x86_64'
             runner: 'ubuntu-24.04'
             container: 'fedora:44'
-          - id: 'openeuler2203-aarch64'
-            rpm_system: 'openeuler2203'
-            rpm_release: '2'
-            rpm_arch: 'aarch64'
-            runner: 'ubuntu-24.04-arm'
-            container: 'openeuler/openeuler:22.03-lts'
-          - id: 'openeuler2203-x86_64'
-            rpm_system: 'openeuler2203'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            runner: 'ubuntu-24.04'
-            container: 'openeuler/openeuler:22.03-lts'
-          - id: 'openeuler2403-aarch64'
-            rpm_system: 'openeuler2403'
-            rpm_release: '2'
-            rpm_arch: 'aarch64'
-            runner: 'ubuntu-24.04-arm'
-            container: 'openeuler/openeuler:24.03-lts'
-          - id: 'openeuler2403-x86_64'
-            rpm_system: 'openeuler2403'
-            rpm_release: '2'
-            rpm_arch: 'x86_64'
-            runner: 'ubuntu-24.04'
-            container: 'openeuler/openeuler:24.03-lts'
     runs-on: ${{ matrix.runner }}
     container:
       image: ${{ matrix.container }}
@@ -517,13 +560,17 @@ jobs:
             echo 'dnf or yum is required for RPM transaction tests'
             exit 1
           fi
-          $pm -y install createrepo_c findutils rpm-build
+          if rpm -q --whatprovides createrepo_c findutils rpm-build >/dev/null 2>&1; then
+            echo 'transaction dependencies are preinstalled in the container image'
+          else
+            $pm -y install createrepo_c findutils rpm-build
+          fi
 
       - name: Verify install upgrade downgrade reinstall and erase
         shell: bash
         env:
           PACKAGE_NAME: 'racket9'
-          PACKAGE_VERSION: '9.3.34'
+          PACKAGE_VERSION: '9.3.35'
           RPM_SYSTEM: ${{ matrix.rpm_system }}
           RPM_RELEASE: ${{ matrix.rpm_release }}
           RPM_ARCH: ${{ matrix.rpm_arch }}
@@ -541,6 +588,24 @@ jobs:
             echo 'dnf or yum is required for RPM transaction tests'
             exit 1
           fi
+          install_local_rpms() {
+            local before
+            # shellcheck disable=SC2046
+            if [ -e /etc/rpm-racket-deps-image ] && rpm -q --whatprovides $(cat /etc/rpm-racket-deps-image) >/dev/null; then
+              before=$(rpm -qa | sort)
+              if $pm -y --disablerepo='*' install "$@"; then
+                return 0
+              fi
+              if [ "$(rpm -qa | sort)" != "$before" ]; then
+                echo "offline install of $* failed after changing the installed packages"
+                return 1
+              fi
+              echo "::warning::offline install of $* failed in the dependency image; retrying with the distribution repositories"
+            elif [ -e /etc/rpm-racket-deps-image ]; then
+              echo "::warning::the dependency image lacks packages it lists in /etc/rpm-racket-deps-image; installing from the distribution repositories"
+            fi
+            $pm -y install "$@"
+          }
           transaction_repo="$GITHUB_WORKSPACE/transaction-repo"
           mkdir -p "$transaction_repo/cached" "$transaction_repo/postinstall"
           cp "$cached_rpm" "$transaction_repo/cached/"
@@ -571,7 +636,595 @@ jobs:
           rpm -q racket9-cached
           mkdir -p /var/cache/racket/compiled
           touch /var/cache/racket/compiled/legacy-sentinel
-          $pm -y install "$postinstall_rpm"
+          install_local_rpms "$postinstall_rpm"
+          [ ! -e "/root/.local/share/racket/$PACKAGE_VERSION" ] || { echo 'postinstall transaction created a root addon tree'; exit 1; }
+          if [ -n "${HOME:-}" ]; then
+            [ ! -e "$HOME/.local/share/racket/$PACKAGE_VERSION" ] || { echo 'postinstall transaction created a HOME addon tree'; exit 1; }
+          fi
+          [ ! -e /root/.cache/racket/compiled ] || { echo 'postinstall transaction created a root compiled cache'; exit 1; }
+          user_compiled_cache="${XDG_CACHE_HOME:-${HOME:-/root}/.cache}/racket/compiled"
+          [ ! -e "$user_compiled_cache" ] || { echo "postinstall transaction created a user compiled cache: $user_compiled_cache"; exit 1; }
+          if rpm -q racket9-cached >/dev/null 2>&1; then
+            echo 'legacy racket9-cached was not obsoleted by racket9'
+            exit 1
+          fi
+          [ ! -e /var/cache/racket/compiled ] || { echo 'legacy unversioned cache was not removed'; exit 1; }
+          assert_release "$RPM_RELEASE.1.postinstall.$RPM_SYSTEM"
+          find "$dynamic_cache_root" -path '*/compiled/*.zo' -type f -print -quit | grep -q .
+          $pm -y --disablerepo='*' --enablerepo=racket-transaction-cached --refresh distro-sync "$PACKAGE_NAME"
+          assert_release "$RPM_RELEASE.2.cached.$RPM_SYSTEM"
+          [ ! -e "$dynamic_cache_root" ] || { echo 'cached upgrade left stale dynamic cache'; exit 1; }
+          find "$immutable_cache_root" -path '*/compiled/*.zo' -type f -print -quit | grep -q .
+          assert_cached_runtime
+          $pm -y --disablerepo='*' --enablerepo=racket-transaction-postinstall --refresh distro-sync "$PACKAGE_NAME"
+          assert_release "$RPM_RELEASE.1.postinstall.$RPM_SYSTEM"
+          [ ! -e "$immutable_cache_root" ] || { echo 'postinstall downgrade left immutable payload cache'; exit 1; }
+          find "$dynamic_cache_root" -path '*/compiled/*.zo' -type f -print -quit | grep -q .
+          rpm -Uvh --replacepkgs "$postinstall_rpm"
+          assert_release "$RPM_RELEASE.1.postinstall.$RPM_SYSTEM"
+          $pm -y --disablerepo='*' --enablerepo=racket-transaction-cached --refresh distro-sync "$PACKAGE_NAME"
+          assert_release "$RPM_RELEASE.2.cached.$RPM_SYSTEM"
+          assert_cached_runtime
+          rpm -Uvh --replacepkgs "$cached_rpm"
+          assert_release "$RPM_RELEASE.2.cached.$RPM_SYSTEM"
+          [ ! -e "$dynamic_cache_root" ] || { echo 'cached reinstall left stale dynamic cache'; exit 1; }
+          find "$immutable_cache_root" -path '*/compiled/*.zo' -type f -print -quit | grep -q .
+          assert_cached_runtime
+          rpm -V "$PACKAGE_NAME"
+          rpm -e "$PACKAGE_NAME"
+          [ ! -e "$dynamic_cache_root" ] || { echo 'final erase left dynamic cache'; exit 1; }
+          [ ! -e "$immutable_cache_root" ] || { echo 'final erase left immutable cache'; exit 1; }
+
+  build-rpm-ghcr:
+    name: build ${{ matrix.rpm_system }} ${{ matrix.rpm_arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: 'openeuler2203-aarch64'
+            rpm_system: 'openeuler2203'
+            rpm_release: '1'
+            rpm_arch: 'aarch64'
+            package_name: 'racket9'
+            runner: 'ubuntu-24.04-arm'
+            container: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2203-aarch64-433250d3b3ddb321'
+            jobs: 2
+            artifact_cached: 'rpm-openeuler2203-aarch64-cached'
+            artifact_postinstall: 'rpm-openeuler2203-aarch64-postinstall'
+            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
+          - id: 'openeuler2203-x86_64'
+            rpm_system: 'openeuler2203'
+            rpm_release: '1'
+            rpm_arch: 'x86_64'
+            package_name: 'racket9'
+            runner: 'ubuntu-24.04'
+            container: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2203-x86_64-d32d9194c8130a1b'
+            jobs: 2
+            artifact_cached: 'rpm-openeuler2203-x86_64-cached'
+            artifact_postinstall: 'rpm-openeuler2203-x86_64-postinstall'
+            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
+          - id: 'openeuler2403-aarch64'
+            rpm_system: 'openeuler2403'
+            rpm_release: '1'
+            rpm_arch: 'aarch64'
+            package_name: 'racket9'
+            runner: 'ubuntu-24.04-arm'
+            container: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2403-aarch64-16678ce601a11753'
+            jobs: 2
+            artifact_cached: 'rpm-openeuler2403-aarch64-cached'
+            artifact_postinstall: 'rpm-openeuler2403-aarch64-postinstall'
+            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
+          - id: 'openeuler2403-x86_64'
+            rpm_system: 'openeuler2403'
+            rpm_release: '1'
+            rpm_arch: 'x86_64'
+            package_name: 'racket9'
+            runner: 'ubuntu-24.04'
+            container: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2403-x86_64-3a9d10c248fd698c'
+            jobs: 2
+            artifact_cached: 'rpm-openeuler2403-x86_64-cached'
+            artifact_postinstall: 'rpm-openeuler2403-x86_64-postinstall'
+            setup_packages: 'bash coreutils curl diffutils file findutils gcc grep gzip libffi-devel make ncurses-devel openssl-devel perl rpm rpm-build sed sqlite-devel tar which zlib-devel'
+    runs-on: ${{ matrix.runner }}
+    needs: dependency-images
+    if: ${{ !cancelled() }}
+    container:
+      image: ${{ matrix.container }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout rpm-racket
+        uses: actions/checkout@v6
+
+      - name: Check generated repository layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f SPECS/racket9-cached.spec
+          test -f SPECS/racket9-postinstall.spec
+          test -x scripts/build-rpm.sh
+          test -x scripts/verify-rpm.sh
+          repo_file='racket9-${{ matrix.rpm_system }}.repo'
+          test -f "$repo_file"
+          grep -F '[cutiedeng-racket-${{ matrix.rpm_system }}-cached]' "$repo_file"
+          grep -F '[cutiedeng-racket-${{ matrix.rpm_system }}-postinstall]' "$repo_file"
+          test ! -d repo
+
+      - name: Check container matches target system
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_ids=''
+          expected_version_prefix=''
+          case "${{ matrix.rpm_system }}" in
+            el9) expected_ids='centos rhel rocky almalinux'; expected_version_prefix='9' ;;
+            fc40) expected_ids='fedora'; expected_version_prefix='40' ;;
+            fc41) expected_ids='fedora'; expected_version_prefix='41' ;;
+            fc43) expected_ids='fedora'; expected_version_prefix='43' ;;
+            fc44) expected_ids='fedora'; expected_version_prefix='44' ;;
+            openeuler2203) expected_ids='openeuler'; expected_version_prefix='22.03' ;;
+            openeuler2403) expected_ids='openeuler'; expected_version_prefix='24.03' ;;
+            *) echo 'no os-release expectation for rpm system: ${{ matrix.rpm_system }}'; exit 1 ;;
+          esac
+          test -r /etc/os-release || { echo '/etc/os-release is missing in the build container'; exit 1; }
+          . /etc/os-release
+          actual_id=$(printf '%s' "${ID:-}" | tr '[:upper:]' '[:lower:]')
+          id_ok=0
+          for candidate in $expected_ids; do
+            if [ "$actual_id" = "$candidate" ]; then
+              id_ok=1
+            fi
+          done
+          if [ "$id_ok" -ne 1 ]; then
+            printf 'container os-release ID %s does not match rpm system ${{ matrix.rpm_system }} (expected one of: %s)\n' "$actual_id" "$expected_ids"
+            exit 1
+          fi
+          case "${VERSION_ID:-}" in
+            "$expected_version_prefix"|"$expected_version_prefix".*|"$expected_version_prefix"-*) ;;
+            *) printf 'container os-release VERSION_ID %s does not match rpm system ${{ matrix.rpm_system }} (expected %s)\n' "${VERSION_ID:-}" "$expected_version_prefix"; exit 1 ;;
+          esac
+          printf 'container %s %s matches rpm system ${{ matrix.rpm_system }}\n' "$actual_id" "${VERSION_ID:-}"
+
+      - name: Install RPM build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages="${{ matrix.setup_packages }}"
+          [ -n "$packages" ] || { echo 'matrix setup_packages is empty'; exit 1; }
+          if rpm -q --whatprovides $packages >/dev/null 2>&1; then
+            echo 'build dependencies are preinstalled in the container image'
+            exit 0
+          fi
+          if command -v dnf >/dev/null 2>&1; then
+            pm=dnf
+          elif command -v yum >/dev/null 2>&1; then
+            pm=yum
+          else
+            echo 'dnf or yum is required in the build container'
+            exit 1
+          fi
+          if [ "${{ matrix.rpm_system }}" = "el9" ]; then
+            $pm -y install 'dnf-command(config-manager)' || $pm -y install dnf-plugins-core || true
+            if command -v dnf >/dev/null 2>&1; then
+              dnf config-manager --set-enabled crb || true
+            fi
+          fi
+          install_with_retry() {
+            local attempt
+            for attempt in 1 2 3; do
+              if $pm -y install "$@"; then
+                return 0
+              fi
+              printf 'package install attempt %s/3 failed; cleaning metadata and retrying\n' "$attempt"
+              $pm clean all >/dev/null 2>&1 || true
+              sleep $((attempt * 15))
+            done
+            printf 'package install failed after 3 attempts: %s\n' "$*"
+            return 1
+          }
+          install_with_retry $packages
+
+      - name: Build RPM (cached)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$GITHUB_WORKSPACE/artifacts" "$GITHUB_WORKSPACE/.build/${{ matrix.id }}"
+          mkdir -p "$GITHUB_WORKSPACE/artifacts" "$GITHUB_WORKSPACE/.build"
+          scripts/build-rpm.sh \
+            --artifact-dir "$GITHUB_WORKSPACE/artifacts/cached" \
+            --work-dir "$GITHUB_WORKSPACE/.build/${{ matrix.id }}" \
+            --rpm-system "${{ matrix.rpm_system }}" \
+            --rpm-release "${{ matrix.rpm_release }}" \
+            --rpm-arch "${{ matrix.rpm_arch }}" \
+            --prefix '/usr' \
+            --jobs "${{ matrix.jobs }}" \
+            --cache-mode cached \
+            --rpmbuild-arg --noclean
+
+      - name: Build RPM (postinstall, on the cached build tree)
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/build-rpm.sh \
+            --artifact-dir "$GITHUB_WORKSPACE/artifacts/postinstall" \
+            --work-dir "$GITHUB_WORKSPACE/.build/${{ matrix.id }}" \
+            --rpm-system "${{ matrix.rpm_system }}" \
+            --rpm-release "${{ matrix.rpm_release }}" \
+            --rpm-arch "${{ matrix.rpm_arch }}" \
+            --prefix '/usr' \
+            --jobs "${{ matrix.jobs }}" \
+            --cache-mode postinstall \
+            --reuse-build
+
+      - name: Rebuild concrete SRPM (cached)
+        if: ${{ matrix.id == 'el9-x86_64' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          srpm=$(find "$GITHUB_WORKSPACE/.build/${{ matrix.id }}/rpmbuild/SRPMS" -maxdepth 1 -name '*.cached.*.src.rpm' -type f -print -quit)
+          [ -n "$srpm" ] || { echo 'matching SRPM was not produced by rpmbuild -ba'; exit 1; }
+          rebuild_root="$GITHUB_WORKSPACE/.build/${{ matrix.id }}/srpm-rebuild"
+          mkdir -p "$rebuild_root/BUILD" "$rebuild_root/BUILDROOT" "$rebuild_root/RPMS" "$rebuild_root/SOURCES" "$rebuild_root/SPECS" "$rebuild_root/SRPMS"
+          rpmbuild --rebuild --target "${{ matrix.rpm_arch }}" \
+            --define "_topdir $rebuild_root" \
+            --define "_build_id_links none" \
+            --define "_sysconfdir /etc" \
+            --define "_smp_mflags -j${{ matrix.jobs }}" \
+            "$srpm"
+          rebuilt_rpm=$(find "$rebuild_root/RPMS" -name '*.rpm' ! -name '*.src.rpm' -type f -print -quit)
+          [ -n "$rebuilt_rpm" ] || { echo 'SRPM rebuild did not produce a binary RPM'; exit 1; }
+          scripts/verify-rpm.sh \
+            --rpm "$rebuilt_rpm" \
+            --rpm-system "${{ matrix.rpm_system }}" \
+            --rpm-release "${{ matrix.rpm_release }}" \
+            --rpm-arch "${{ matrix.rpm_arch }}" \
+            --cache-mode cached
+
+      # only the cached SRPM is rebuilt (6-10 min); the postinstall SRPM
+      # must carry the same source and a spec that differs only in the
+      # cache-mode lines
+      - name: Compare the postinstall SRPM with the cached one
+        shell: bash
+        run: |
+          set -euo pipefail
+          srpms="$GITHUB_WORKSPACE/.build/${{ matrix.id }}/rpmbuild/SRPMS"
+          check_root="$GITHUB_WORKSPACE/.build/${{ matrix.id }}/srpm-compare"
+          for mode in cached postinstall; do
+            srpm=$(find "$srpms" -maxdepth 1 -name "*.$mode.*.src.rpm" -type f -print -quit)
+            [ -n "$srpm" ] || { echo "no $mode SRPM in $srpms"; exit 1; }
+            mkdir -p "$check_root/$mode"
+            rpm -i --define "_topdir $check_root/$mode" "$srpm"
+          done
+          diff -r "$check_root/cached/SOURCES" "$check_root/postinstall/SOURCES"
+          changed=$(diff "$check_root/cached/SPECS/"*.spec "$check_root/postinstall/SPECS/"*.spec | grep -E '^[<>]' || true)
+          [ -n "$changed" ] || { echo 'cached and postinstall SRPM specs are identical'; exit 1; }
+          unexpected=$(printf '%s\n' "$changed" | grep -vE '^[<>] (%global cache_mode |Release: |Provides: [^ ]+\(cache-mode-)' || true)
+          if [ -n "$unexpected" ]; then
+            printf 'postinstall SRPM spec differs beyond the cache-mode lines:\n%s\n' "$unexpected"
+            exit 1
+          fi
+          printf '%s\n' "$changed"
+
+      - name: Install and uninstall smoke test (cached)
+        shell: bash
+        env:
+          PACKAGE_NAME: ${{ matrix.package_name }}
+          PACKAGE_VERSION: '9.3.35'
+          CACHE_MODE: cached
+        run: |
+          set -euo pipefail
+          mapfile -t rpm_files < <(find "$GITHUB_WORKSPACE/artifacts/cached" -maxdepth 1 -name '*.rpm' ! -name '*.src.rpm' -type f | sort)
+          if [ "${#rpm_files[@]}" -ne 1 ]; then
+            printf 'Expected exactly one RPM, got %s\n' "${#rpm_files[@]}"
+            printf '  %s\n' "${rpm_files[@]}"
+            exit 1
+          fi
+          if command -v dnf >/dev/null 2>&1; then
+            pm=dnf
+          elif command -v yum >/dev/null 2>&1; then
+            pm=yum
+          else
+            echo 'dnf or yum is required for RPM install smoke test'
+            exit 1
+          fi
+          install_local_rpms() {
+            local before
+            # shellcheck disable=SC2046
+            if [ -e /etc/rpm-racket-deps-image ] && rpm -q --whatprovides $(cat /etc/rpm-racket-deps-image) >/dev/null; then
+              before=$(rpm -qa | sort)
+              if $pm -y --disablerepo='*' install "$@"; then
+                return 0
+              fi
+              if [ "$(rpm -qa | sort)" != "$before" ]; then
+                echo "offline install of $* failed after changing the installed packages"
+                return 1
+              fi
+              echo "::warning::offline install of $* failed in the dependency image; retrying with the distribution repositories"
+            elif [ -e /etc/rpm-racket-deps-image ]; then
+              echo "::warning::the dependency image lacks packages it lists in /etc/rpm-racket-deps-image; installing from the distribution repositories"
+            fi
+            $pm -y install "$@"
+          }
+          install_local_rpms "${rpm_files[0]}"
+          rpm -qa | grep -Ei '^(libedit|libedit-devel|editline)' || true
+          immutable_cache_root="/usr/lib/racket/$PACKAGE_VERSION/compiled-cache"
+          dynamic_cache_root="/var/cache/racket/$PACKAGE_VERSION/compiled"
+          if [ "$CACHE_MODE" = cached ]; then
+            cache_root="$immutable_cache_root"
+            [ ! -e "$dynamic_cache_root" ] || { echo "cached install left a stale dynamic cache: $dynamic_cache_root"; exit 1; }
+          else
+            cache_root="$dynamic_cache_root"
+            if find "$immutable_cache_root" -path '*/compiled/*.zo' -type f -print -quit 2>/dev/null | grep -q .; then
+              echo "postinstall payload unexpectedly contains immutable cache files: $immutable_cache_root"
+              exit 1
+            fi
+          fi
+          cache_count=$(find "$cache_root" -path '*/compiled/*.zo' 2>/dev/null | wc -l)
+          [ "$cache_count" -gt 0 ] || { echo "selected compiled cache is empty after RPM install: $cache_root"; exit 1; }
+          runtime_collects_cache="$cache_root/usr/share/racket/collects"
+          runtime_pkgs_cache="$cache_root/usr/share/racket/pkgs"
+          find "$runtime_collects_cache" -path '*/compiled/*.zo' -type f -print -quit | grep -q . \
+            || { echo "runtime-keyed collects cache is empty after RPM install: $runtime_collects_cache"; exit 1; }
+          find "$runtime_pkgs_cache" -path '*/compiled/*.zo' -type f -print -quit | grep -q . \
+            || { echo "runtime-keyed package cache is empty after RPM install: $runtime_pkgs_cache"; exit 1; }
+          racket -e '(displayln (version))' | grep -F "$PACKAGE_VERSION"
+          racket -e '(displayln f"rpm-ci-ok")' | grep -F 'rpm-ci-ok'
+          racket -e '(require readline/readline) (displayln f"rpm-readline-ok")' | grep -F 'rpm-readline-ok'
+          racket -e '(require openssl) (unless ssl-available? (error "openssl collection reports ssl unavailable")) (void (ssl-make-client-context)) (displayln "rpm-ssl-ok")' | grep -F 'rpm-ssl-ok'
+          racket -e '(require openssl/libcrypto openssl/libssl) (when (or libcrypto libssl) (error "crypto must run on the in-tree rktcrypto engine, not on a loaded OpenSSL")) (displayln "rpm-rktcrypto-backend-ok")' | grep -F 'rpm-rktcrypto-backend-ok'
+          racket -e '(require db/private/pre) (unless (sqlite3-available?) (error "core sqlite3 support is unavailable: libsqlite3 did not load")) (displayln "rpm-sqlite-ok")' | grep -F 'rpm-sqlite-ok'
+          empty_home=$(mktemp -d)
+          HOME="$empty_home" racket -e '(require racket/list racket/match racket/file) (displayln f"rpm-empty-home-ok")' | grep -F 'rpm-empty-home-ok'
+          rm -rf "$empty_home"
+          raco pkg show --all >/tmp/raco-pkgs.txt
+          rpm -V "$PACKAGE_NAME"
+          rpm -e "$PACKAGE_NAME"
+          if rpm -q "$PACKAGE_NAME" >/dev/null 2>&1; then
+            echo "Package still installed after rpm -e: $PACKAGE_NAME"
+            exit 1
+          fi
+          [ ! -d "$dynamic_cache_root" ] || { echo 'dynamic compiled cache remains after RPM erase'; exit 1; }
+          [ ! -d "$immutable_cache_root" ] || { echo 'immutable compiled cache remains after RPM erase'; exit 1; }
+
+      - name: Upload RPM artifact (cached)
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact_cached }}
+          path: artifacts/cached/*.rpm
+          if-no-files-found: error
+
+      - name: Install and uninstall smoke test (postinstall)
+        shell: bash
+        env:
+          PACKAGE_NAME: ${{ matrix.package_name }}
+          PACKAGE_VERSION: '9.3.35'
+          CACHE_MODE: postinstall
+        run: |
+          set -euo pipefail
+          mapfile -t rpm_files < <(find "$GITHUB_WORKSPACE/artifacts/postinstall" -maxdepth 1 -name '*.rpm' ! -name '*.src.rpm' -type f | sort)
+          if [ "${#rpm_files[@]}" -ne 1 ]; then
+            printf 'Expected exactly one RPM, got %s\n' "${#rpm_files[@]}"
+            printf '  %s\n' "${rpm_files[@]}"
+            exit 1
+          fi
+          if command -v dnf >/dev/null 2>&1; then
+            pm=dnf
+          elif command -v yum >/dev/null 2>&1; then
+            pm=yum
+          else
+            echo 'dnf or yum is required for RPM install smoke test'
+            exit 1
+          fi
+          install_local_rpms() {
+            local before
+            # shellcheck disable=SC2046
+            if [ -e /etc/rpm-racket-deps-image ] && rpm -q --whatprovides $(cat /etc/rpm-racket-deps-image) >/dev/null; then
+              before=$(rpm -qa | sort)
+              if $pm -y --disablerepo='*' install "$@"; then
+                return 0
+              fi
+              if [ "$(rpm -qa | sort)" != "$before" ]; then
+                echo "offline install of $* failed after changing the installed packages"
+                return 1
+              fi
+              echo "::warning::offline install of $* failed in the dependency image; retrying with the distribution repositories"
+            elif [ -e /etc/rpm-racket-deps-image ]; then
+              echo "::warning::the dependency image lacks packages it lists in /etc/rpm-racket-deps-image; installing from the distribution repositories"
+            fi
+            $pm -y install "$@"
+          }
+          install_local_rpms "${rpm_files[0]}"
+          rpm -qa | grep -Ei '^(libedit|libedit-devel|editline)' || true
+          immutable_cache_root="/usr/lib/racket/$PACKAGE_VERSION/compiled-cache"
+          dynamic_cache_root="/var/cache/racket/$PACKAGE_VERSION/compiled"
+          if [ "$CACHE_MODE" = cached ]; then
+            cache_root="$immutable_cache_root"
+            [ ! -e "$dynamic_cache_root" ] || { echo "cached install left a stale dynamic cache: $dynamic_cache_root"; exit 1; }
+          else
+            cache_root="$dynamic_cache_root"
+            if find "$immutable_cache_root" -path '*/compiled/*.zo' -type f -print -quit 2>/dev/null | grep -q .; then
+              echo "postinstall payload unexpectedly contains immutable cache files: $immutable_cache_root"
+              exit 1
+            fi
+          fi
+          cache_count=$(find "$cache_root" -path '*/compiled/*.zo' 2>/dev/null | wc -l)
+          [ "$cache_count" -gt 0 ] || { echo "selected compiled cache is empty after RPM install: $cache_root"; exit 1; }
+          runtime_collects_cache="$cache_root/usr/share/racket/collects"
+          runtime_pkgs_cache="$cache_root/usr/share/racket/pkgs"
+          find "$runtime_collects_cache" -path '*/compiled/*.zo' -type f -print -quit | grep -q . \
+            || { echo "runtime-keyed collects cache is empty after RPM install: $runtime_collects_cache"; exit 1; }
+          find "$runtime_pkgs_cache" -path '*/compiled/*.zo' -type f -print -quit | grep -q . \
+            || { echo "runtime-keyed package cache is empty after RPM install: $runtime_pkgs_cache"; exit 1; }
+          racket -e '(displayln (version))' | grep -F "$PACKAGE_VERSION"
+          racket -e '(displayln f"rpm-ci-ok")' | grep -F 'rpm-ci-ok'
+          racket -e '(require readline/readline) (displayln f"rpm-readline-ok")' | grep -F 'rpm-readline-ok'
+          racket -e '(require openssl) (unless ssl-available? (error "openssl collection reports ssl unavailable")) (void (ssl-make-client-context)) (displayln "rpm-ssl-ok")' | grep -F 'rpm-ssl-ok'
+          racket -e '(require openssl/libcrypto openssl/libssl) (when (or libcrypto libssl) (error "crypto must run on the in-tree rktcrypto engine, not on a loaded OpenSSL")) (displayln "rpm-rktcrypto-backend-ok")' | grep -F 'rpm-rktcrypto-backend-ok'
+          racket -e '(require db/private/pre) (unless (sqlite3-available?) (error "core sqlite3 support is unavailable: libsqlite3 did not load")) (displayln "rpm-sqlite-ok")' | grep -F 'rpm-sqlite-ok'
+          empty_home=$(mktemp -d)
+          HOME="$empty_home" racket -e '(require racket/list racket/match racket/file) (displayln f"rpm-empty-home-ok")' | grep -F 'rpm-empty-home-ok'
+          rm -rf "$empty_home"
+          raco pkg show --all >/tmp/raco-pkgs.txt
+          rpm -V "$PACKAGE_NAME"
+          rpm -e "$PACKAGE_NAME"
+          if rpm -q "$PACKAGE_NAME" >/dev/null 2>&1; then
+            echo "Package still installed after rpm -e: $PACKAGE_NAME"
+            exit 1
+          fi
+          [ ! -d "$dynamic_cache_root" ] || { echo 'dynamic compiled cache remains after RPM erase'; exit 1; }
+          [ ! -d "$immutable_cache_root" ] || { echo 'immutable compiled cache remains after RPM erase'; exit 1; }
+
+      - name: Upload RPM artifact (postinstall)
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.artifact_postinstall }}
+          path: artifacts/postinstall/*.rpm
+          if-no-files-found: error
+
+  test-rpm-transactions-ghcr:
+    name: transactions ${{ matrix.rpm_system }} ${{ matrix.rpm_arch }}
+    needs: build-rpm-ghcr
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: 'openeuler2203-aarch64'
+            rpm_system: 'openeuler2203'
+            rpm_release: '1'
+            rpm_arch: 'aarch64'
+            runner: 'ubuntu-24.04-arm'
+            container: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2203-aarch64-433250d3b3ddb321'
+          - id: 'openeuler2203-x86_64'
+            rpm_system: 'openeuler2203'
+            rpm_release: '1'
+            rpm_arch: 'x86_64'
+            runner: 'ubuntu-24.04'
+            container: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2203-x86_64-d32d9194c8130a1b'
+          - id: 'openeuler2403-aarch64'
+            rpm_system: 'openeuler2403'
+            rpm_release: '1'
+            rpm_arch: 'aarch64'
+            runner: 'ubuntu-24.04-arm'
+            container: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2403-aarch64-16678ce601a11753'
+          - id: 'openeuler2403-x86_64'
+            rpm_system: 'openeuler2403'
+            rpm_release: '1'
+            rpm_arch: 'x86_64'
+            runner: 'ubuntu-24.04'
+            container: 'ghcr.io/cutiedeng/rpm-racket-deps:openeuler2403-x86_64-3a9d10c248fd698c'
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.container }}
+      options: --user root
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    steps:
+      - name: Download both cache modes
+        uses: actions/download-artifact@v6
+        with:
+          pattern: 'rpm-${{ matrix.id }}-*'
+          path: transaction-assets
+          merge-multiple: true
+
+      - name: Install RPM transaction dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v dnf >/dev/null 2>&1; then
+            pm=dnf
+          elif command -v yum >/dev/null 2>&1; then
+            pm=yum
+          else
+            echo 'dnf or yum is required for RPM transaction tests'
+            exit 1
+          fi
+          if rpm -q --whatprovides createrepo_c findutils rpm-build >/dev/null 2>&1; then
+            echo 'transaction dependencies are preinstalled in the container image'
+          else
+            $pm -y install createrepo_c findutils rpm-build
+          fi
+
+      - name: Verify install upgrade downgrade reinstall and erase
+        shell: bash
+        env:
+          PACKAGE_NAME: 'racket9'
+          PACKAGE_VERSION: '9.3.35'
+          RPM_SYSTEM: ${{ matrix.rpm_system }}
+          RPM_RELEASE: ${{ matrix.rpm_release }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
+        run: |
+          set -euo pipefail
+          postinstall_rpm=$(find "$GITHUB_WORKSPACE/transaction-assets" -type f -name "*-$RPM_RELEASE.1.postinstall.$RPM_SYSTEM.$RPM_ARCH.rpm" -print -quit)
+          cached_rpm=$(find "$GITHUB_WORKSPACE/transaction-assets" -type f -name "*-$RPM_RELEASE.2.cached.$RPM_SYSTEM.$RPM_ARCH.rpm" -print -quit)
+          [ -n "$postinstall_rpm" ] || { echo 'postinstall RPM not found'; exit 1; }
+          [ -n "$cached_rpm" ] || { echo 'cached RPM not found'; exit 1; }
+          if command -v dnf >/dev/null 2>&1; then
+            pm=dnf
+          elif command -v yum >/dev/null 2>&1; then
+            pm=yum
+          else
+            echo 'dnf or yum is required for RPM transaction tests'
+            exit 1
+          fi
+          install_local_rpms() {
+            local before
+            # shellcheck disable=SC2046
+            if [ -e /etc/rpm-racket-deps-image ] && rpm -q --whatprovides $(cat /etc/rpm-racket-deps-image) >/dev/null; then
+              before=$(rpm -qa | sort)
+              if $pm -y --disablerepo='*' install "$@"; then
+                return 0
+              fi
+              if [ "$(rpm -qa | sort)" != "$before" ]; then
+                echo "offline install of $* failed after changing the installed packages"
+                return 1
+              fi
+              echo "::warning::offline install of $* failed in the dependency image; retrying with the distribution repositories"
+            elif [ -e /etc/rpm-racket-deps-image ]; then
+              echo "::warning::the dependency image lacks packages it lists in /etc/rpm-racket-deps-image; installing from the distribution repositories"
+            fi
+            $pm -y install "$@"
+          }
+          transaction_repo="$GITHUB_WORKSPACE/transaction-repo"
+          mkdir -p "$transaction_repo/cached" "$transaction_repo/postinstall"
+          cp "$cached_rpm" "$transaction_repo/cached/"
+          cp "$postinstall_rpm" "$transaction_repo/postinstall/"
+          createrepo_c "$transaction_repo/cached"
+          createrepo_c "$transaction_repo/postinstall"
+          printf '%s\n'             '[racket-transaction-cached]'             'name=Racket transaction cached'             "baseurl=file://$transaction_repo/cached"             'enabled=0'             'gpgcheck=0'             ''             '[racket-transaction-postinstall]'             'name=Racket transaction postinstall'             "baseurl=file://$transaction_repo/postinstall"             'enabled=0'             'gpgcheck=0'             > /etc/yum.repos.d/racket-transaction.repo
+          dynamic_cache_root="/var/cache/racket/$PACKAGE_VERSION/compiled"
+          immutable_cache_root="/usr/lib/racket/$PACKAGE_VERSION/compiled-cache"
+          assert_release() {
+            expected="$1"
+            actual=$(rpm -q --qf '%{RELEASE}' "$PACKAGE_NAME")
+            [ "$actual" = "$expected" ] || { echo "expected release $expected, got $actual"; exit 1; }
+          }
+          assert_cached_runtime() {
+            local empty_home
+            empty_home=$(mktemp -d)
+            HOME="$empty_home" /usr/bin/racket -e '(require racket/list racket/match) (displayln "rpm-cached-transaction-ok")' | grep -F rpm-cached-transaction-ok
+            rm -rf "$empty_home"
+          }
+          legacy_root="$GITHUB_WORKSPACE/legacy-rpm"
+          mkdir -p "$legacy_root/BUILD" "$legacy_root/BUILDROOT" "$legacy_root/RPMS" "$legacy_root/SOURCES" "$legacy_root/SPECS" "$legacy_root/SRPMS"
+          printf '%s\n'             'Name: racket9-cached'             'Version: 9.2.2'             "Release: 6.$RPM_SYSTEM"             'Summary: Legacy split-name migration fixture'             'License: MIT'             'BuildArch: noarch'             'Conflicts: racket9'             '%description'             'Legacy migration fixture.'             '%files'             > "$legacy_root/SPECS/racket9-cached.spec"
+          rpmbuild -bb --define "_topdir $legacy_root" "$legacy_root/SPECS/racket9-cached.spec"
+          legacy_rpm=$(find "$legacy_root/RPMS" -name 'racket9-cached-*.rpm' -type f -print -quit)
+          [ -n "$legacy_rpm" ] || { echo 'legacy migration fixture RPM was not built'; exit 1; }
+          rpm -i "$legacy_rpm"
+          rpm -q racket9-cached
+          mkdir -p /var/cache/racket/compiled
+          touch /var/cache/racket/compiled/legacy-sentinel
+          install_local_rpms "$postinstall_rpm"
           [ ! -e "/root/.local/share/racket/$PACKAGE_VERSION" ] || { echo 'postinstall transaction created a root addon tree'; exit 1; }
           if [ -n "${HOME:-}" ]; then
             [ ! -e "$HOME/.local/share/racket/$PACKAGE_VERSION" ] || { echo 'postinstall transaction created a HOME addon tree'; exit 1; }
@@ -611,9 +1264,12 @@ jobs:
           [ ! -e "$immutable_cache_root" ] || { echo 'final erase left immutable cache'; exit 1; }
 
   publish-rpm:
+    if: github.ref == 'refs/heads/main'
     needs:
       - build-rpm
       - test-rpm-transactions
+      - build-rpm-ghcr
+      - test-rpm-transactions-ghcr
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -634,7 +1290,7 @@ jobs:
       - name: Build system-isolated channel repositories
         shell: bash
         env:
-          RELEASE_TAG: 'release-9.3.34-r2'
+          RELEASE_TAG: 'release-9.3.35-r1'
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -691,12 +1347,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: 'release-9.3.34-r2'
-          RELEASE_NAME: 'Racket 9.3.34 RPM packages R2'
+          RELEASE_TAG: 'release-9.3.35-r1'
+          RELEASE_NAME: 'Racket 9.3.35 RPM packages R1'
           CREATE_RELEASE: 'true'
           BUILD_SHA: ${{ github.sha }}
           PACKAGE_NAME: 'racket9'
-          PACKAGE_VERSION: '9.3.34'
+          PACKAGE_VERSION: '9.3.35'
           EXPECTED_RPM_COUNT: 18
         run: |
           set -euo pipefail
@@ -763,6 +1419,7 @@ jobs:
           diff -u "$expected_assets" "$actual_assets"
 
   deploy-rpm-repository:
+    if: github.ref == 'refs/heads/main'
     needs: publish-rpm
     runs-on: ubuntu-24.04
     permissions:

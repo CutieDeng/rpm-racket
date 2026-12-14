@@ -15,7 +15,7 @@ Build a binary RPM and matching SRPM from the selected concrete spec. All
 mutable paths are named.
 
 Options:
-  --source-archive PATH  Local racket-minimal-9.3.34-src.tgz to copy into rpmbuild.
+  --source-archive PATH  Local racket-minimal-9.3.35-src.tgz to copy into rpmbuild.
   --source-url URL       Source archive URL. Defaults to the generated release URL.
   --artifact-dir PATH    Directory that receives the final .rpm.
   --work-dir PATH        Build work directory for rpmbuild.
@@ -26,6 +26,10 @@ Options:
   --rpm-arch ARCH        x86_64, amd64, x64, aarch64, or arm64.
   --jobs N               Parallel jobs passed to rpmbuild through _smp_mflags.
   --rpmbuild-arg ARG     Extra rpmbuild argument. May be repeated.
+  --reuse-build          Build on the tree an earlier run left in the same
+                         --work-dir (that run passes --rpmbuild-arg --noclean):
+                         keeps the rpmbuild tree and skips %prep, so %build
+                         finds the compiled sources.
   --dry-run              Print checks and commands without writing outputs.
 USAGE
 }
@@ -43,6 +47,7 @@ JOBS=1
 PREFIX="$DEFAULT_PREFIX"
 CACHE_MODE="$DEFAULT_CACHE_MODE"
 RPMBUILD_ARGS=()
+REUSE_BUILD=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -57,6 +62,7 @@ while [ $# -gt 0 ]; do
     --rpm-arch) [ $# -ge 2 ] || usage_error "missing value for --rpm-arch"; RPM_ARCH="$2"; shift 2 ;;
     --jobs) [ $# -ge 2 ] || usage_error "missing value for --jobs"; JOBS="$2"; shift 2 ;;
     --rpmbuild-arg) [ $# -ge 2 ] || usage_error "missing value for --rpmbuild-arg"; RPMBUILD_ARGS+=("$2"); shift 2 ;;
+    --reuse-build) REUSE_BUILD=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --help) usage; exit 0 ;;
     *) usage_error "unknown option: $1" ;;
@@ -103,11 +109,31 @@ printf 'RPM package name: %s\n' "$RPM_PACKAGE_NAME"
 printf 'Source archive: %s\n' "${SOURCE_ARCHIVE:-$SOURCE_URL}"
 printf 'RPM output: %s\n' "$ARTIFACT_DIR/$RPM_NAME"
 
-prepare_rpmbuild_tree "$DRY_RUN" "$RPMBUILD_ROOT"
+# --reuse-build: the earlier build records its settings here and a reuse
+# must match them, so a tree built for another prefix, system, arch or
+# source is never packaged
+REUSE_STAMP="$WORK_DIR/reuse-build.settings"
+REUSE_SETTINGS="system=$RPM_SYSTEM release=$RPM_RELEASE arch=$NORMALIZED_ARCH prefix=$PREFIX source=$(basename "$SOURCE_PATH")"
+if [ "$REUSE_BUILD" = 1 ]; then
+  if [ "$DRY_RUN" = 0 ]; then
+    [ -f "$REUSE_STAMP" ] || usage_error "--reuse-build needs an earlier successful build in $WORK_DIR"
+    [ "$(cat "$REUSE_STAMP")" = "$REUSE_SETTINGS" ] || usage_error "--reuse-build settings differ from the earlier build: $(cat "$REUSE_STAMP") vs $REUSE_SETTINGS"
+    find "$RPMBUILD_ROOT/BUILD" -mindepth 1 -print -quit | grep -q . \
+      || usage_error "--reuse-build found no build tree in $RPMBUILD_ROOT/BUILD (the earlier build needs --rpmbuild-arg --noclean)"
+    # %prep, which checks the archive digest, ran in the earlier build
+    require_nonempty_file "$SOURCE_PATH"
+  fi
+  RPMBUILD_ARGS+=(--noprep)
+else
+  [ "$DRY_RUN" = 1 ] || rm -f "$REUSE_STAMP"
+  prepare_rpmbuild_tree "$DRY_RUN" "$RPMBUILD_ROOT"
+fi
 if [ "$DRY_RUN" = 0 ]; then
   materialize_spec "$REPO_ROOT/SPECS/$SOURCE_SPEC_NAME" "$SPEC_PATH" "$CACHE_MODE" "$RPM_RELEASE" "$RPM_SYSTEM" "$PREFIX"
 fi
-prepare_source_archive "$DRY_RUN" "$SOURCE_ARCHIVE" "$SOURCE_URL" "$SOURCE_PATH"
+if [ "$REUSE_BUILD" = 0 ]; then
+  prepare_source_archive "$DRY_RUN" "$SOURCE_ARCHIVE" "$SOURCE_URL" "$SOURCE_PATH"
+fi
 if [ "${#RPMBUILD_ARGS[@]}" -gt 0 ]; then
   run_cmd "$DRY_RUN" rpmbuild -ba --target "$NORMALIZED_ARCH" \
     --define "_topdir $RPMBUILD_ROOT" \
@@ -132,6 +158,9 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   require_nonempty_file "$RPM_OUTPUT"
   require_nonempty_file "$SRPM_OUTPUT"
+  if [ "$REUSE_BUILD" = 0 ]; then
+    printf '%s\n' "$REUSE_SETTINGS" > "$REUSE_STAMP"
+  fi
   mkdir -p "$ARTIFACT_DIR"
   cp "$RPM_OUTPUT" "$ARTIFACT_DIR/$RPM_NAME"
   "$REPO_ROOT/scripts/verify-rpm.sh" --rpm "$ARTIFACT_DIR/$RPM_NAME" --rpm-system "$RPM_SYSTEM" --rpm-release "$RPM_RELEASE" --rpm-arch "$NORMALIZED_ARCH" --cache-mode "$CACHE_MODE" --prefix "$PREFIX"
