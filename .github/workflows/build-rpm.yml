@@ -324,7 +324,7 @@ jobs:
         shell: bash
         env:
           PACKAGE_NAME: ${{ matrix.package_name }}
-          PACKAGE_VERSION: '9.3.35'
+          PACKAGE_VERSION: '9.3.36'
           CACHE_MODE: cached
         run: |
           set -euo pipefail
@@ -412,7 +412,7 @@ jobs:
         shell: bash
         env:
           PACKAGE_NAME: ${{ matrix.package_name }}
-          PACKAGE_VERSION: '9.3.35'
+          PACKAGE_VERSION: '9.3.36'
           CACHE_MODE: postinstall
         run: |
           set -euo pipefail
@@ -570,7 +570,7 @@ jobs:
         shell: bash
         env:
           PACKAGE_NAME: 'racket9'
-          PACKAGE_VERSION: '9.3.35'
+          PACKAGE_VERSION: '9.3.36'
           RPM_SYSTEM: ${{ matrix.rpm_system }}
           RPM_RELEASE: ${{ matrix.rpm_release }}
           RPM_ARCH: ${{ matrix.rpm_arch }}
@@ -914,7 +914,7 @@ jobs:
         shell: bash
         env:
           PACKAGE_NAME: ${{ matrix.package_name }}
-          PACKAGE_VERSION: '9.3.35'
+          PACKAGE_VERSION: '9.3.36'
           CACHE_MODE: cached
         run: |
           set -euo pipefail
@@ -1002,7 +1002,7 @@ jobs:
         shell: bash
         env:
           PACKAGE_NAME: ${{ matrix.package_name }}
-          PACKAGE_VERSION: '9.3.35'
+          PACKAGE_VERSION: '9.3.36'
           CACHE_MODE: postinstall
         run: |
           set -euo pipefail
@@ -1158,7 +1158,7 @@ jobs:
         shell: bash
         env:
           PACKAGE_NAME: 'racket9'
-          PACKAGE_VERSION: '9.3.35'
+          PACKAGE_VERSION: '9.3.36'
           RPM_SYSTEM: ${{ matrix.rpm_system }}
           RPM_RELEASE: ${{ matrix.rpm_release }}
           RPM_ARCH: ${{ matrix.rpm_arch }}
@@ -1290,7 +1290,7 @@ jobs:
       - name: Build system-isolated channel repositories
         shell: bash
         env:
-          RELEASE_TAG: 'release-9.3.35-r1'
+          RELEASE_TAG: 'release-9.3.36-r1'
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -1347,12 +1347,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: 'release-9.3.35-r1'
-          RELEASE_NAME: 'Racket 9.3.35 RPM packages R1'
+          RELEASE_TAG: 'release-9.3.36-r1'
+          RELEASE_NAME: 'Racket 9.3.36 RPM packages R1'
           CREATE_RELEASE: 'true'
           BUILD_SHA: ${{ github.sha }}
           PACKAGE_NAME: 'racket9'
-          PACKAGE_VERSION: '9.3.35'
+          PACKAGE_VERSION: '9.3.36'
           EXPECTED_RPM_COUNT: 18
         run: |
           set -euo pipefail
