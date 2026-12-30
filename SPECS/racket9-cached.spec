@@ -1,13 +1,13 @@
 %global cache_mode cached
 Name: racket9
-Version: 9.3.38
+Version: 9.4.1
 %global package_system el9
 %global package_release 1
 Release: %{package_release}.2.cached.%{package_system}
 Summary: Racket programming language
 License: MIT OR Apache-2.0
 URL: https://racket-lang.org/
-Source0: https://github.com/CutieDeng/racket/releases/download/release-9.3.38/racket-minimal-9.3.38-src.tgz
+Source0: https://github.com/CutieDeng/racket/releases/download/release-9.4.1/racket-minimal-9.4.1-src.tgz
 BuildRequires: gcc
 BuildRequires: libffi-devel
 BuildRequires: make
@@ -40,7 +40,7 @@ Obsoletes: racket9-cached < %{version}-%{package_release}
 %global package_prefix /usr
 %global immutable_cache_root %{package_prefix}/lib/racket/%{version}/compiled-cache
 %global dynamic_cache_root /var/cache/racket/%{version}/compiled
-%global source_sha256 cb309fe5b5f843d62dde677b220048acaf96e64fafd9b13345ff676a4ac423fa
+%global source_sha256 c3428a857c0275280b05e8c3cfc52b63a95cbd465677d80d8e4aa8cacf59eadc
 
 %description
 Racket packaged from a stable source release archive.
@@ -60,7 +60,7 @@ if [ -n "%{source_sha256}" ]; then
     exit 1
   fi
 fi
-%setup -q -n racket-9.3.38
+%setup -q -n racket-9.4.1
 
 %build
 # a second %build on the same tree (build-rpm.sh --reuse-build) must not

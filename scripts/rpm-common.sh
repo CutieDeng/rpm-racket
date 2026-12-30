@@ -6,15 +6,15 @@ set -euo pipefail
 
 BASE_PACKAGE_NAME='racket9'
 PACKAGE_NAME="$BASE_PACKAGE_NAME"
-PACKAGE_VERSION='9.3.38'
-PACKAGE_SOURCE_VERSION='9.3.38'
+PACKAGE_VERSION='9.4.1'
+PACKAGE_SOURCE_VERSION='9.4.1'
 DEFAULT_RPM_SYSTEM='el9'
 DEFAULT_RPM_RELEASE='1'
 DEFAULT_PREFIX='/usr'
 DEFAULT_CACHE_MODE=cached
-SOURCE_ARCHIVE_NAME='racket-minimal-9.3.38-src.tgz'
-DEFAULT_SOURCE_URL='https://github.com/CutieDeng/racket/releases/download/release-9.3.38/racket-minimal-9.3.38-src.tgz'
-SOURCE_SHA256='cb309fe5b5f843d62dde677b220048acaf96e64fafd9b13345ff676a4ac423fa'
+SOURCE_ARCHIVE_NAME='racket-minimal-9.4.1-src.tgz'
+DEFAULT_SOURCE_URL='https://github.com/CutieDeng/racket/releases/download/release-9.4.1/racket-minimal-9.4.1-src.tgz'
+SOURCE_SHA256='c3428a857c0275280b05e8c3cfc52b63a95cbd465677d80d8e4aa8cacf59eadc'
 die() {
   printf 'ERROR: %s\n' "$*" >&2
   exit 1
